@@ -19,7 +19,7 @@ distribution: public
 
 ---
 
-## 1) Canon (95+/100 bar)
+## 1) Product contract
 
 ### 1.1 Objective
 Deliver a localization system that feels “native” in daily Pi use while remaining:
@@ -28,10 +28,8 @@ Deliver a localization system that feels “native” in daily Pi use while rema
 - **extensible** (other extensions can localize without rewriting their UI twice),
 - **portable** (LTR languages now; RTL later without breaking schema).
 
-### 1.2 Quality gate
-This extension is considered “done” only when:
-- **i18n_score ≥ 95/100** (see §8), and
-- MVP acceptance criteria pass (see §9).
+### 1.2 Acceptance
+The shipped locale must meet the functional and safety criteria in §8. A manually awarded score does not establish working localization.
 
 ### 1.3 Constraints
 - **LTR only** in v1.
@@ -215,7 +213,7 @@ Bundle value may be:
 
 ### 7.5 Best-effort “core hacks” (no pi-core repo edits)
 Some high-impact UI strings in Pi are currently **owned by pi-core** and not exposed via stable extension APIs.
-To hit the 95+/100 UX bar without waiting for upstream hooks, `pi-i18n` MAY apply **best-effort monkey patches** at runtime.
+To localize Pi-core UI strings without upstream hooks, `pi-i18n` MAY apply **best-effort monkey patches** at runtime.
 
 This is the **current standard workaround** and MUST be treated as a deliberate compatibility layer, not as optional fragmentation.
 
@@ -228,7 +226,7 @@ This is the **current standard workaround** and MUST be treated as a deliberate 
 - MUST preserve the existing zh-TW path exactly until a deliberate equivalence step says otherwise.
 - MUST NOT reclassify the workaround as “fragmentation”; if translation is partial, that is a coverage gap, not a new architecture.
 
-#### 7.5.2 Slash-command description localization (two-layer strategy, 95+/100)
+#### 7.5.2 Slash-command description localization
 **Problem:** built-in slash command metadata (name+description) is hardcoded in pi-core and used by the interactive `/` autocomplete.
 
 **Obstacle:** `@mariozechner/pi-coding-agent` is ESM with an `exports` map; extensions also run outside the core dependency tree.
@@ -280,11 +278,11 @@ This procedure exists so future locale work is added as a coherent rollout, not 
 
 ---
 
-## 7.6 Proactive core-drift adaptation (LLM-assisted, non-AST; 95+/100)
+## 7.6 Core string drift adaptation
 
 ### 7.6.1 Purpose
 Pi core (`pi-coding-agent`, `pi-tui`) contains **hard-coded UI strings** that can change across versions.
-To maintain ≥95/100 UX coverage without waiting for upstream hooks, `pi-i18n` MUST support a **repeatable, low-friction adaptation process** that:
+To find changed Pi-core strings without waiting for upstream hooks, `pi-i18n` MUST support a **repeatable, low-friction adaptation process** that:
 - discovers new/changed UI strings,
 - proposes translations + patch points using existing strategies (§7.5), and
 - produces a deterministic “patch plan” the extension can apply at runtime.
@@ -373,7 +371,7 @@ Runtime behavior:
 ## 7.7 Extension ecosystem integration (PR-first; compat layer)
 
 ### 7.7.1 Preferred: submit PRs to the extension repo
-To localize an extension sustainably (≥95/100), the correct path is to **add i18n support inside the extension**:
+To localize an extension without a hard dependency, the correct path is to **add i18n support inside the extension**:
 - Use the `pi-i18n` **event-bus handshake** (§4.2) to avoid a hard dependency.
 - Ship `locales/en.json` as the **baseline** and add other locale JSON files as desired.
 - Replace user-facing UI strings with `t("ext.<name>.<key>")` lookups.
@@ -410,8 +408,8 @@ If an extension is third-party and will not accept i18n changes, `pi-i18n` MAY p
 - The string is high-impact (command usage, picker labels, warnings/errors).
 - The string is stable across versions (or has an easy-to-detect anchor).
 
-### 7.6.9 Translation-change gotchas (required operator checklist)
-For changes targeting `src/core-hacks.ts`, operators MUST follow this checklist to preserve ≥95/100:
+### 7.7.3 Core translation failure conditions
+For changes to `src/core-hacks.ts`, inspect these failure conditions:
 
 1. **Width safety first (hard blocker)**
    - Any translated line shown in TUI menus/status MUST fit terminal width constraints.
@@ -479,35 +477,7 @@ That is the supported default path.
 
 The canonical catalog is for **Pi-owned surface completeness**, not for forcing every extension into the same file layout.
 
-## 8) Scoring rubric (i18n_score)
-
-Score is 0–100 and MUST be computed from explicit checks:
-
-### 8.1 Coverage (40 pts)
-- (10) Canonical key catalog complete for shipped Pi-owned surfaces; parity checks pass.
-- (10) Pi-owned UI surfaces localized: header/footer + built-in tool renderers.
-- (20) First-party extension compliance demonstrated by localizing at least:
-  - `public/pi-extensions/oneliner`, and
-  - `internal/govern`.
-
-### 8.2 Correctness (30 pts)
-- (15) No missing-key crashes; deterministic fallback.
-- (10) Placeholder validation catches mismatches.
-- (5) Locale switch updates UI immediately.
-
-### 8.3 DX & ecosystem (20 pts)
-- (10) Clear schema + conventions + examples.
-- (10) Event-bus handshake works (no dependency adoption path).
-
-### 8.4 Performance & safety (10 pts)
-- (5) No perceptible slowdown; no repeated heavy work per render.
-- (5) No tool behavior changes; no network calls by default.
-
-**95+ requirement:** must score ≥95 with no single category below 80% of its points.
-
----
-
-## 9) Acceptance criteria (MVP-level)
+## 8) Acceptance criteria (MVP-level)
 
 ### Functional
 - Locale can be switched at runtime via `/lang`.
@@ -529,7 +499,7 @@ Score is 0–100 and MUST be computed from explicit checks:
 
 ---
 
-## 10) Changelog
+## 9) Changelog
 | Version | Date | Change Type | Summary | Approved By |
 |---|---|---|---|---|
 | 0.1.4 | 2026-04-20 | minor | complete shipped locale packs for the current core settings surface without changing public extension i18n contracts | jerry |
