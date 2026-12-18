@@ -1,5 +1,5 @@
 import type { I18nApi } from "./types";
-import { CombinedAutocompleteProvider, Loader, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
+import { CombinedAutocompleteProvider, Loader, SelectList, SettingsList, Text, TruncatedText, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { getProbeSnapshot, probeHit, probeHook, resetProbe, setProbeEnabled } from "./probe";
 import { homedir } from "node:os";
@@ -141,11 +141,28 @@ function findPiCodingAgentDistDir(): string | null {
 		}
 	}
 
+	const scopes = ["@earendil-works", "@mariozechner"];
+
 	// 2) Global npm install location (Windows)
 	try {
 		const appData = process.env.APPDATA;
 		if (appData) {
-			const distDir = join(appData, "npm", "node_modules", "@mariozechner", "pi-coding-agent", "dist");
+			for (const scope of scopes) {
+				const distDir = join(appData, "npm", "node_modules", scope, "pi-coding-agent", "dist");
+				if (looksLikeDist(distDir)) {
+					setCoreDist(distDir);
+					return distDir;
+				}
+			}
+		}
+	} catch {
+		// ignore
+	}
+
+	// 3) Common fallback based on homedir
+	try {
+		for (const scope of scopes) {
+			const distDir = join(homedir(), "AppData", "Roaming", "npm", "node_modules", scope, "pi-coding-agent", "dist");
 			if (looksLikeDist(distDir)) {
 				setCoreDist(distDir);
 				return distDir;
@@ -155,25 +172,16 @@ function findPiCodingAgentDistDir(): string | null {
 		// ignore
 	}
 
-	// 3) Common fallback based on homedir
-	try {
-		const distDir = join(homedir(), "AppData", "Roaming", "npm", "node_modules", "@mariozechner", "pi-coding-agent", "dist");
-		if (looksLikeDist(distDir)) {
-			setCoreDist(distDir);
-			return distDir;
-		}
-	} catch {
-		// ignore
-	}
-
 	// 4) Global npm install location (Linux/macOS)
 	try {
 		const candidates: string[] = [];
-		// Debian/Ubuntu global npm prefix (common in containers/WSL when installed via apt/npm as root)
-		candidates.push(join("/usr", "lib", "node_modules", "@mariozechner", "pi-coding-agent", "dist"));
-		candidates.push(join("/usr", "local", "lib", "node_modules", "@mariozechner", "pi-coding-agent", "dist"));
-		// npm --prefix ~/.local
-		candidates.push(join(homedir(), ".local", "lib", "node_modules", "@mariozechner", "pi-coding-agent", "dist"));
+		for (const scope of scopes) {
+			// Debian/Ubuntu global npm prefix (common in containers/WSL when installed via apt/npm as root)
+			candidates.push(join("/usr", "lib", "node_modules", scope, "pi-coding-agent", "dist"));
+			candidates.push(join("/usr", "local", "lib", "node_modules", scope, "pi-coding-agent", "dist"));
+			// npm --prefix ~/.local
+			candidates.push(join(homedir(), ".local", "lib", "node_modules", scope, "pi-coding-agent", "dist"));
+		}
 		for (const distDir of candidates) {
 			if (looksLikeDist(distDir)) {
 				setCoreDist(distDir);
@@ -1816,6 +1824,177 @@ export async function installCoreHacks(i18n: I18nApi): Promise<{ ok: boolean; re
 	} catch (e) {
 		probeHook("autocomplete.getSuggestions", "unsafe", String(e));
 		reasons.push(`autocomplete patch failed: ${String(e)}`);
+	}
+
+
+	// -------------------------------------------------------------------------
+	// Live pi-tui component patches (works with bundled @earendil-works/pi-coding-agent v1.x)
+	// Pi v1.x runs from dist/bundle/cli.js, so importing unbundled interactive-mode.js
+	// patches an unused class copy. Hooking live pi-tui primitives (resolved via virtual
+	// modules) localizes status lines, auth/login menus, hints, and selectors for all locales.
+	// -------------------------------------------------------------------------
+	const LIVE_UI_PHRASE_KEYS = [
+		"Reloaded keybindings, extensions, skills, prompts, themes, and context files",
+		"Select authentication method:",
+		"Select provider to configure:",
+		"Select provider to logout:",
+		"No providers logged in. Use /login first.",
+		"Sign in with an account",
+		"Sign in with an API key",
+		"Sign in with Radius",
+		"• not configured",
+		"✓ configured",
+		"escape/ctrl+c cancel",
+		"↑↓ navigate",
+		"enter select",
+		"esc to cancel",
+		"esc to close",
+		"to cancel,",
+		"to cancel",
+		"to submit",
+		"to close",
+	];
+
+	const translateAnsiUiText = (raw: string, api: I18nApi): string => {
+		if (!raw || typeof raw !== "string") return raw;
+		const locale = String(api.getLocale() || "").toLowerCase();
+		if (!locale || locale === "en" || locale.startsWith("en-")) return raw;
+		// Never touch long multi-line blobs (e.g. model responses or tool logs)
+		if (raw.length > 600) return raw;
+
+		const pack = getCoreHackPack(api.getLocale());
+		const exactMap = pack?.exact;
+		// Split around ANSI escape sequences so foreground/background styling is preserved
+		const parts = raw.split(/(\x1b\[[0-9;?]*[ -/]*[@-~])/g);
+		let changed = false;
+
+		for (let i = 0; i < parts.length; i += 2) {
+			const seg = parts[i];
+			if (!seg || !seg.trim()) continue;
+			const lead = seg.match(/^\s*/)?.[0] ?? "";
+			const trail = seg.match(/\s*$/)?.[0] ?? "";
+			const core = seg.slice(lead.length, seg.length - trail.length);
+			if (!core) continue;
+
+			let next = tCore(api, core);
+			if (next === core && exactMap) {
+				next = applyExactMap(core, exactMap);
+			}
+			if (next === core && exactMap) {
+				let s = core;
+				for (const phrase of LIVE_UI_PHRASE_KEYS) {
+					const repl = exactMap[phrase];
+					if (repl && repl !== phrase && s.includes(phrase)) {
+						s = s.replaceAll(phrase, repl);
+					}
+				}
+				next = s;
+			}
+			if (next !== core) {
+				parts[i] = lead + next + trail;
+				changed = true;
+			}
+		}
+		return changed ? parts.join("") : raw;
+	};
+
+	try {
+		if (Text?.prototype?.render) {
+			patchedAny = true;
+			patchMethod(Text.prototype, "render", (orig) =>
+				function patchedTextRender(this: any, width: number) {
+					const api = getCurrentI18n();
+					if (!api || typeof this?.text !== "string") return orig.call(this, width);
+					const prev = this.text;
+					const next = translateAnsiUiText(prev, api);
+					if (next === prev) return orig.call(this, width);
+					this.text = next;
+					this.cachedText = undefined;
+					probeHit("tui.Text.render", true);
+					try {
+						return orig.call(this, width);
+					} finally {
+						this.text = prev;
+					}
+				},
+				"tui.Text.render",
+			);
+		}
+	} catch (e) {
+		probeHook("tui.Text.render", "unsafe", String(e));
+	}
+
+	try {
+		if (TruncatedText?.prototype?.render) {
+			patchedAny = true;
+			patchMethod(TruncatedText.prototype, "render", (orig) =>
+				function patchedTruncatedTextRender(this: any, width: number) {
+					const api = getCurrentI18n();
+					if (!api || typeof this?.text !== "string") return orig.call(this, width);
+					const prev = this.text;
+					const next = translateAnsiUiText(prev, api);
+					if (next === prev) return orig.call(this, width);
+					this.text = next;
+					probeHit("tui.TruncatedText.render", true);
+					try {
+						return orig.call(this, width);
+					} finally {
+						this.text = prev;
+					}
+				},
+				"tui.TruncatedText.render",
+			);
+		}
+	} catch (e) {
+		probeHook("tui.TruncatedText.render", "unsafe", String(e));
+	}
+
+	try {
+		if (SelectList?.prototype?.render) {
+			patchedAny = true;
+			patchMethod(SelectList.prototype, "render", (orig) =>
+				function patchedSelectListRender(this: any, width: number) {
+					const api = getCurrentI18n();
+					const lines = orig.call(this, width);
+					if (!api || !Array.isArray(lines)) return lines;
+					let hit = false;
+					const out = lines.map((line: string) => {
+						const next = translateAnsiUiText(line, api);
+						if (next !== line) hit = true;
+						return visibleWidth(next) > width ? truncateToWidth(next, width, "…") : next;
+					});
+					probeHit("tui.SelectList.render", hit);
+					return out;
+				},
+				"tui.SelectList.render",
+			);
+		}
+	} catch (e) {
+		probeHook("tui.SelectList.render", "unsafe", String(e));
+	}
+
+	try {
+		if (SettingsList?.prototype?.render) {
+			patchedAny = true;
+			patchMethod(SettingsList.prototype, "render", (orig) =>
+				function patchedSettingsListRender(this: any, width: number) {
+					const api = getCurrentI18n();
+					const lines = orig.call(this, width);
+					if (!api || !Array.isArray(lines)) return lines;
+					let hit = false;
+					const out = lines.map((line: string) => {
+						const next = translateAnsiUiText(line, api);
+						if (next !== line) hit = true;
+						return visibleWidth(next) > width ? truncateToWidth(next, width, "…") : next;
+					});
+					probeHit("tui.SettingsList.render", hit);
+					return out;
+				},
+				"tui.SettingsList.render",
+			);
+		}
+	} catch (e) {
+		probeHook("tui.SettingsList.render", "unsafe", String(e));
 	}
 
 	state.installed = patchedAny;
